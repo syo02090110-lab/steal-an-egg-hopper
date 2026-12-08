@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#10131a">
+<title>Steal An Egg サーバーホッパー</title>
+<style>
+:root{color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:#10131a;color:#f3f5f8;padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom)}
+main{max-width:680px;margin:0 auto;padding:24px 0}h1{font-size:1.45rem;margin:0 0 8px}p{color:#bac4d2;line-height:1.55}
+.controls{display:grid;grid-template-columns:1fr;gap:10px;margin:20px 0}
+button{width:100%;min-height:50px;border:0;border-radius:12px;padding:13px 16px;background:#67d49a;color:#102017;font-size:1rem;font-weight:750;touch-action:manipulation;-webkit-appearance:none}
+button.secondary{background:#293343;color:#f3f5f8}button:disabled{opacity:.5}
+.status{white-space:pre-wrap;background:#1b2330;border-radius:12px;padding:14px;line-height:1.55;margin:14px 0}
+.server{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#1b2330;border-radius:12px;padding:13px;margin:9px 0}
+.server small{display:block;color:#aeb9c8;margin-top:4px}.server button{width:auto;min-width:84px;min-height:42px;padding:9px 12px;font-size:.9rem}
+.note{font-size:.86rem;color:#9eabba}.server-count{font-weight:700}
+</style>
+</head>
+<body>
+<main>
+<h1>Steal An Egg サーバーホッパー</h1>
+<p>公開サーバーを取得して、プレイヤー人数が少ない順に表示します。</p>
+<div class="controls">
+<button id="load">サーバーを取得</button>
+<button id="next" class="secondary" disabled>最少人数のサーバーに参加</button>
+<button id="more" class="secondary" disabled>さらにサーバーを取得</button>
+</div>
+<div id="status" class="status" role="status" aria-live="polite">「サーバーを取得」を押してください。</div>
+<div id="results"></div>
+<p class="note">※ Robloxの公開サーバー情報を取得するため、cors.devの中継を利用します。外部サービスの停止・制限やRoblox側の仕様変更により取得できない場合があります。ログイン情報やCookieは送信しません。</p>
+</main>
+<script>
+(() => {
+  'use strict';
+  const PLACE_ID = '107778070777162';
+  const API_BASE = `https://games.roblox.com/v1/games/${PLACE_ID}/servers/Public`;
+  const PROXY = 'https://proxy.cors.dev/';
+  const statusEl = document.getElementById('status');
+  const resultsEl = document.getElementById('results');
+  const loadBtn = document.getElementById('load');
+  const nextBtn = document.getElementById('next');
+  const moreBtn = document.getElementById('more');
+  let servers = [];
+  let nextCursor = null;
+  let busy = false;
+
+  function updateButtons() {
+    loadBtn.disabled = busy;
+    nextBtn.disabled = busy || servers.length === 0;
+    moreBtn.disabled = busy || !nextCursor;
+  }
+
+  async function fetchPage(cursor) {
+    const params = new URLSearchParams({sortOrder:'Asc', excludeFullGames:'true', limit:'100'});
+    if (cursor) params.set('cursor', cursor);
+    const target = `${API_BASE}?${params.toString()}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20000);
+    try {
+      const response = await fetch(PROXY + target, {
+        method: 'GET',
+        headers: {Accept:'application/json'},
+        mode: 'cors',
+        cache: 'no-store',
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        if (response.status === 429) throw new Error('アクセスが多すぎます。1分ほど待ってから再試行してください。(HTTP 429)');
+        throw new Error(`中継サービス/APIの応答エラー (HTTP ${response.status})`);
+      }
+      const data = await response.json();
+      if (!data || !Array.isArray(data.data)) throw new Error('サーバー一覧ではない応答が返されました。');
+      return data;
+    } catch (error) {
+      if (error.name === 'AbortError') throw new Error('通信がタイムアウトしました。通信環境を確認して再試行してください。');
+      if (error instanceof TypeError) throw new Error('通信に失敗しました。Safariのコンテンツブロッカー、通信環境、中継サービスの状態を確認してください。');
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  function joinServer(id) {
+    const deepLink = `roblox://experiences/start?placeId=${PLACE_ID}&gameInstanceId=${encodeURIComponent(id)}`;
+    // ユーザー操作から直接Robloxアプリへのリンクを開く
+    window.location.href = deepLink;
+  }
+
+  function render() {
+    resultsEl.replaceChildren();
+    servers.sort((a,b) => a.playing - b.playing || (a.maxPlayers || 0) - (b.maxPlayers || 0));
+    servers.forEach((server, index) => {
+      const row = document.createElement('div');
+      row.className = 'server';
+      const info = document.createElement('div');
+      const title = document.createElement('div');
+      title.className = 'server-count';
+      title.textContent = `${server.playing}人 / ${server.maxPlayers ?? '?'}人`;
+      const detail = document.createElement('small');
+      detail.textContent = `取得したサーバー ${index + 1}`;
+      info.append(title, detail);
+      const button = document.createElement('button');
+      button.textContent = '参加';
+      button.addEventListener('click', () => joinServer(server.id));
+      row.append(info, button);
+      resultsEl.append(row);
+    });
+  }
+
+  async function loadServers(append) {
+    if (busy) return;
+    busy = true;
+    updateButtons();
+    statusEl.textContent = append ? '追加のサーバーを取得中…' : 'サーバーを取得中…';
+    if (!append) {
+      servers = [];
+      nextCursor = null;
+      resultsEl.replaceChildren();
+    }
+    try {
+      const data = await fetchPage(append ? nextCursor : null);
+      const known = new Set(servers.map(s => s.id));
+      for (const server of data.data) {
+        if (server.id && Number.isFinite(server.playing) && !known.has(server.id)) servers.push(server);
+      }
+      nextCursor = data.nextPageCursor || null;
+      render();
+      statusEl.textContent = servers.length
+        ? `${servers.length}件のサーバーを取得しました。人数が少ない順です。${nextCursor ? '\n必要なら「さらにサーバーを取得」で候補を増やせます。' : '\n次に取得できるページはありません。'}`
+        : '参加可能な公開サーバーが見つかりませんでした。';
+    } catch (error) {
+      statusEl.textContent = `取得できませんでした。\n${error.message}\n\n少し待ってから再試行してください。`;
+    } finally {
+      busy = false;
+      updateButtons();
+    }
+  }
+
+  loadBtn.addEventListener('click', () => loadServers(false));
+  moreBtn.addEventListener('click', () => loadServers(true));
+  nextBtn.addEventListener('click', () => {
+    if (servers.length) joinServer(servers[0].id);
+  });
+  updateButtons();
+})();
+</script>
+</body>
+</html>
